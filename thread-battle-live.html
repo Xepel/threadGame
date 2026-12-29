@@ -1,0 +1,288 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Thread Battle</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link href="https://fonts.googleapis.com/css2?family=Lilita+One&display=swap" rel="stylesheet">
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html,body{margin:0;height:100%;background:#120a2e;color:#fff;font-family:'Lilita One',system-ui,sans-serif}
+body{overflow:hidden}
+#game{height:100%;display:flex;align-items:center;justify-content:center}
+canvas{max-width:100%;max-height:100%;aspect-ratio:9/16}
+#open{position:fixed;right:10px;bottom:env(safe-area-inset-bottom,0px);margin-bottom:10px;opacity:.6}
+#setup{position:fixed;inset:0;overflow:auto;background:#120a2e;padding:calc(20px + env(safe-area-inset-top,0px)) 16px 40px}
+#setup[hidden]{display:none}
+.in{max-width:520px;margin:auto}
+button,input{font:inherit;font-size:16px}
+button{background:#ffd83d;color:#1d1145;border:0;border-radius:24px;padding:10px 18px;cursor:pointer}
+.row{display:flex;gap:8px;align-items:center;margin:8px 0}
+.row img,.row span{width:44px;height:44px;border-radius:50%;object-fit:cover;display:grid;place-items:center;font-size:30px;flex:none}
+.row input[type=text]{flex:1;min-width:0;padding:8px;border-radius:8px;border:0}
+.row input[type=file]{width:100px;font-size:12px}
+label{display:block;margin:16px 0}
+input[type=range]{width:100%}
+</style>
+</head>
+<body>
+<div id="game"><canvas id="c" width="720" height="1280" aria-label="Thread Battle game"></canvas></div>
+<button id="open">Setup</button>
+<div id="setup"><div class="in">
+<h1>Thread Battle setup</h1>
+<div id="list"></div>
+<button id="add">Add player</button>
+<label>Ball speed <input type="range" id="speed" min="150" max="500"></label>
+<label>YouTube API key (for live comments)<br><input type="password" id="key" autocomplete="off" style="width:100%"></label>
+<label>Live video link or ID<br><input type="text" id="vid" style="width:100%"></label>
+<label>Comments needed to add a name<br><input type="number" id="need" min="1" max="200"></label>
+<label>Blocked words, separated by commas<br><input type="text" id="block" style="width:100%"></label>
+<label>Music volume <input type="range" id="vol" min="0" max="100"></label>
+<label>Your own music (optional, pick again after reload)<br><input type="file" id="song" accept="audio/*"></label>
+<button id="start">Start game</button>
+<p id="msg" role="status"></p>
+</div></div>
+<script>
+const $=id=>document.getElementById(id);
+const COLORS=["#ff4d6d","#ffd23f","#a970ff","#ff9a3c","#7ee04a","#ff6fc4","#2ee6a8","#4d96ff","#ff6b45","#35d6ff","#d4e157","#c9a0ff"];
+let cfg={v:2,speed:340,key:"",vid:"",vol:50,players:[["Apple","🍎"],["Banana","🍌"],["Grape","🍇"],["Orange","🍊"],["Kiwi","🥝"],["Berry","🍓"],["Melon","🍉"],["Blue","🫐"]].map(p=>({name:p[0],icon:p[1],img:""}))};
+try{const s=JSON.parse(localStorage.getItem("arena"));if(s&&s.players){cfg=s;if(!s.v){cfg.v=2;cfg.speed=340}}}catch(e){}
+
+// setup page
+function save(){try{localStorage.setItem("arena",JSON.stringify(cfg))}catch(e){$("msg").textContent="Could not save. Your changes last until you close this page."}}
+function list(){
+  $("list").textContent="";
+  cfg.players.forEach((p,i)=>{
+    const row=document.createElement("div");row.className="row";
+    const pic=document.createElement(p.img?"img":"span");
+    if(p.img)pic.src=p.img;else pic.textContent=p.icon;
+    const n=document.createElement("input");n.type="text";n.maxLength=12;n.value=p.name;n.setAttribute("aria-label","Player name");n.oninput=()=>p.name=n.value;
+    const f=document.createElement("input");f.type="file";f.accept="image/*";f.setAttribute("aria-label","Player picture");
+    f.onchange=()=>{
+      if(!f.files[0])return;
+      const im=new Image(),fr=new FileReader();
+      im.onload=()=>{const c=document.createElement("canvas");c.width=c.height=160;const s=Math.min(im.width,im.height);
+        c.getContext("2d").drawImage(im,(im.width-s)/2,(im.height-s)/2,s,s,0,0,160,160);
+        p.img=c.toDataURL("image/png");list()};
+      im.onerror=()=>$("msg").textContent="That picture could not be opened. Try a JPG or PNG.";
+      fr.onload=()=>im.src=fr.result;fr.readAsDataURL(f.files[0]);
+    };
+    const del=document.createElement("button");del.textContent="✕";del.setAttribute("aria-label","Remove player");
+    del.onclick=()=>{if(cfg.players.length>2){cfg.players.splice(i,1);list()}};
+    row.append(pic,n,f,del);$("list").append(row);
+  });
+}
+$("add").onclick=()=>{if(cfg.players.length<12){cfg.players.push({name:"Player "+(cfg.players.length+1),icon:"⭐",img:""});list()}};
+for(const k of ["speed","vol"]){$(k).value=cfg[k];$(k).oninput=()=>{cfg[k]=+$(k).value;if(master)master.gain.value=cfg.vol/100}}
+for(const k of ["key","vid"]){$(k).value=cfg[k]||"";$(k).oninput=()=>cfg[k]=$(k).value.trim()}
+cfg.need=cfg.need||20;if(cfg.block===undefined)cfg.block="hi, hello, nice, good, super, first, join";
+$("need").value=cfg.need;$("need").oninput=()=>cfg.need=Math.max(1,+$("need").value||20);
+$("block").value=cfg.block;$("block").oninput=()=>cfg.block=$("block").value;
+list();
+
+// sound and music
+let audio,master,next=0,note=0,song;
+function initAudio(){
+  if(!audio){audio=new (window.AudioContext||window.webkitAudioContext)();master=audio.createGain();master.connect(audio.destination);
+    setInterval(()=>{if(song||!playing){next=0;return}
+      if(next<audio.currentTime)next=audio.currentTime+.05;
+      while(next<audio.currentTime+1.2){music(note++,next);next+=.25}},200)}
+  master.gain.value=cfg.vol/100;audio.resume();
+}
+function tone(f,d,v,type="sine",t=audio&&audio.currentTime,end=f){
+  if(!audio)return;
+  const o=audio.createOscillator(),g=audio.createGain();o.type=type;
+  o.frequency.setValueAtTime(f,t);o.frequency.exponentialRampToValueAtTime(end,t+d);
+  g.gain.setValueAtTime(v,t);g.gain.exponentialRampToValueAtTime(.001,t+d);
+  o.connect(g).connect(master);o.start(t);o.stop(t+d);
+}
+function music(n,t){
+  const root=[220,174.6,261.6,196][Math.floor(n/8)%4],s=n%8;
+  if(s%4==0)tone(140,.18,.4,"sine",t,45);
+  if(s%2==1)tone(6000,.03,.025,"square",t);
+  if(s%2==0)tone(root/2,.3,.16,"triangle",t);
+  tone(root*[1,1.5,2,1.5,2.52,2,1.5,2][s],.22,.07,"triangle",t);
+}
+$("song").onchange=e=>{const f=e.target.files[0];if(!f)return;const fr=new FileReader();fr.onload=()=>{if(song)song.pause();song=new Audio(fr.result);song.loop=true};fr.readAsDataURL(f)};
+
+// game
+const x=$("c").getContext("2d"),CX=360,CY=575,R=305,TAU=Math.PI*2,r=30;
+const LEN=900,START=10;
+const thread=(a,safe=0)=>({a,safe});
+let playing=false,players=[],balls=[],parts=[],wins=new Map(),round=0,time,winner,wait,feed,queue=[],votes=new Map(),chatRun=0,status="";
+function make(p,i){const im=new Image();if(p.img)im.src=p.img;return{...p,im,color:COLORS[i%12]}}
+function start(){
+  cfg.players.forEach((p,i)=>p.name=p.name.trim()||"Player "+(i+1));save();
+  wins=new Map();queue=[];votes=new Map();round=0;parts=[];
+  newRound();playing=true;$("setup").hidden=true;initAudio();
+  if(song){song.volume=cfg.vol/100;song.play()}
+  chat(++chatRun);
+}
+$("start").onclick=start;
+$("open").onclick=()=>{playing=false;chatRun++;if(song)song.pause();list();$("setup").hidden=false};
+function newRound(){
+  round++;time=-5;winner=null;
+  const joined=queue.splice(0,12),fill=cfg.players.slice(0,Math.max(0,(joined.length?6:12)-joined.length));
+  players=joined.concat(fill).map(make);
+  feed=cfg.key?"Type !join or vote for a name!":"Who will win?";
+  balls=players.map((p,i)=>{const a=i/players.length*TAU,d=Math.random()*TAU;
+    return{i,x:CX+Math.cos(a)*170,y:CY+Math.sin(a)*170,vx:Math.cos(d)*cfg.speed,vy:Math.sin(d)*cfg.speed,alive:true,
+      threads:Array.from({length:START},(_,k)=>thread(a+(k-START/2)*.06))}});
+}
+function burst(px,py,color,n){for(let i=0;i<n;i++){const a=Math.random()*TAU,s=60+Math.random()*280;parts.push({x:px,y:py,vx:Math.cos(a)*s,vy:Math.sin(a)*s,life:1,color})}}
+function near(px,py,ax,ay,bx,by){const dx=bx-ax,dy=by-ay,t=Math.max(0,Math.min(1,((px-ax)*dx+(py-ay)*dy)/(dx*dx+dy*dy||1)));return Math.hypot(px-ax-t*dx,py-ay-t*dy)}
+function win(b){winner=b;const n=players[b.i].name;wins.set(n,(wins.get(n)||0)+1);wait=8;[523,659,784,1047].forEach((f,i)=>tone(f,.5,.2,"triangle",audio&&audio.currentTime+i*.15))}
+function step(dt){
+  for(const p of parts){p.x+=p.vx*dt;p.y+=p.vy*dt;p.vy+=250*dt;p.life-=dt*.9}
+  parts=parts.filter(p=>p.life>0);
+  time+=dt;
+  if(winner){if((wait-=dt)<=0)newRound();return}
+  if(time<0)return;
+  const next=queue.findIndex(p=>p.voted||time<120);
+  if(next>=0){
+    let i=players.findIndex((p,k)=>!p.uid&&balls[k].alive);
+    if(i<0&&players.length<20){i=players.length;balls.push({i,x:CX,y:CY,vx:cfg.speed,vy:0,alive:true,threads:Array.from({length:START},(_,k)=>thread(k*TAU/START,2))})}
+    if(i>=0){players[i]=make(queue.splice(next,1)[0],i);feed=players[i].name+" entered the battle!"}
+  }
+  const speed=cfg.speed*(time>LEN-180?1.25:1);
+  const live=balls.filter(b=>b.alive);
+  for(const b of live){
+    b.x+=b.vx*dt;b.y+=b.vy*dt;
+    const dx=b.x-CX,dy=b.y-CY,d=Math.hypot(dx,dy);
+    if(d<R-r)continue;
+    const nx=dx/d,ny=dy/d,dot=b.vx*nx+b.vy*ny;
+    b.x=CX+nx*(R-r);b.y=CY+ny*(R-r);
+    if(dot>0){
+      b.vx-=2*dot*nx;b.vy-=2*dot*ny;
+      const k=speed/Math.hypot(b.vx,b.vy),j=(Math.random()-.5)*.5,vx=b.vx*k,vy=b.vy*k;
+      b.vx=vx*Math.cos(j)-vy*Math.sin(j);b.vy=vx*Math.sin(j)+vy*Math.cos(j);
+      tone(300+b.i*50,.08,.04);
+    }
+  }
+  for(let i=0;i<live.length;i++)for(let j=i+1;j<live.length;j++){
+    const a=live[i],b=live[j],dx=b.x-a.x,dy=b.y-a.y,d=Math.hypot(dx,dy)||1;
+    if(d>=2*r)continue;
+    const nx=dx/d,ny=dy/d,q=(2*r-d)/2,p=(a.vx-b.vx)*nx+(a.vy-b.vy)*ny;
+    a.x-=nx*q;a.y-=ny*q;b.x+=nx*q;b.y+=ny*q;
+    if(p>0){a.vx-=p*nx;a.vy-=p*ny;b.vx+=p*nx;b.vy+=p*ny}
+  }
+  // eliminations are spread over the whole round
+  const allowed=Math.floor(time/(LEN/(balls.length-.5)));
+  if(time>8)for(const b of live){
+    if(!b.alive)continue;
+    const canDie=balls.filter(q=>!q.alive).length<allowed;
+    for(let k=b.threads.length-1;k>=0;k--){
+      const t=b.threads[k];
+      if((t.safe-=dt)>0||(b.threads.length===1&&!canDie))continue;
+      const ax=CX+Math.cos(t.a)*R,ay=CY+Math.sin(t.a)*R;
+      const c=live.find(o=>o!==b&&o.alive&&near(o.x,o.y,ax,ay,b.x,b.y)<r*.6);
+      if(!c)continue;
+      b.threads.splice(k,1);
+      c.threads.push(thread(Math.atan2(c.y-CY,c.x-CX)+(Math.random()-.5)*2,1.5));
+      burst(c.x,c.y,players[b.i].color,4);tone(900,.05,.02);
+    }
+    if(!b.threads.length){b.alive=false;burst(b.x,b.y,players[b.i].color,35);tone(400,.4,.2,"sawtooth",undefined,70);feed=players[b.i].name+" is out!"}
+  }
+  const left=balls.filter(b=>b.alive);
+  if(left.length==1)win(left[0]);
+  else if(time>=LEN)win(left.sort((a,b)=>b.threads.length-a.threads.length)[0]);
+}
+// live chat
+function comment(a,msg){
+  const uid=a.channelId,clean=msg.trim().replace(/\s+/g," "),key=clean.toLowerCase();
+  if(key==="!join"){
+    const name=a.displayName.replace(/^@/,"").slice(0,16);
+    if(queue.length<100&&!queue.some(p=>p.uid===uid)&&!players.some(p=>p.uid===uid)){queue.push({uid,name,icon:"🙂",img:a.profileImageUrl});feed=name+" joined the queue!"}
+    return;
+  }
+  if(!/^[\p{L}\p{M} .'-]{2,24}$/u.test(clean))return;
+  const bad=cfg.block.toLowerCase().split(",").map(w=>w.trim()).filter(Boolean);
+  if(bad.some(w=>(" "+key+" ").includes(" "+w+" ")))return;
+  const id="vote:"+key;
+  if(queue.some(p=>p.uid===id)||players.some((p,k)=>p.name.toLowerCase()===key&&balls[k].alive))return;
+  if(!votes.has(key)){if(votes.size>=2000)votes.clear();votes.set(key,new Set())}
+  const set=votes.get(key);set.add(uid);
+  const name=key.replace(/(^| )\p{L}/gu,c=>c.toUpperCase());
+  if(set.size>=cfg.need){queue.unshift({uid:id,name,icon:[...name][0],img:"",voted:true});votes.delete(key)}
+  else if(set.size>1)feed=name+": "+set.size+" of "+cfg.need+" votes";
+}
+async function api(path,q){
+  const res=await fetch("https://www.googleapis.com/youtube/v3/"+path+"?"+new URLSearchParams({...q,key:cfg.key}));
+  const data=await res.json();
+  if(!res.ok){const e=new Error(data.error.message.replace(/<[^>]+>/g,""));e.stop=res.status<500;throw e}
+  return data;
+}
+async function chat(run){
+  status="";
+  if(!cfg.key||!cfg.vid)return;
+  const id=(cfg.vid.match(/(?:v=|youtu\.be\/|live\/|video\/)([\w-]{11})/)||[0,cfg.vid])[1];
+  let chatId,page,first=true;
+  status="Connecting to chat";
+  while(run===chatRun){
+    let pause=10000;
+    try{
+      if(!chatId){
+        const v=await api("videos",{part:"liveStreamingDetails",id});
+        chatId=v.items[0]?.liveStreamingDetails?.activeLiveChatId;
+        if(!chatId){status="No active live chat for this video";return}
+      }
+      const q={part:"snippet,authorDetails",liveChatId:chatId,maxResults:200};if(page)q.pageToken=page;
+      const d=await api("liveChat/messages",q);
+      if(run!==chatRun)return;
+      page=d.nextPageToken;pause=Math.max(pause,d.pollingIntervalMillis||0);
+      if(!first)for(const m of d.items)if(m.snippet.displayMessage)comment(m.authorDetails,m.snippet.displayMessage);
+      first=false;status="Chat connected. Waiting: "+queue.length;
+    }catch(e){status="Chat error: "+e.message.slice(0,60);if(e.stop)return;pause=30000}
+    await new Promise(ok=>setTimeout(ok,pause));
+  }
+}
+function text(s,px,py,size,color="#fff",align="center",max){
+  x.font=size+"px 'Lilita One',system-ui";x.textAlign=align;x.textBaseline="middle";x.fillStyle=color;x.fillText(s,px,py,max);
+}
+function circle(px,py,rad,fill){x.fillStyle=fill;x.beginPath();x.arc(px,py,rad,0,TAU);x.fill()}
+function avatar(i,px,py,rad){
+  const p=players[i];
+  x.save();x.shadowColor=p.color;x.shadowBlur=24;circle(px,py,rad,p.color);x.restore();
+  if(p.img&&p.im.complete&&p.im.naturalWidth){x.save();x.beginPath();x.arc(px,py,rad-4,0,TAU);x.clip();x.drawImage(p.im,px-rad,py-rad,rad*2,rad*2);x.restore()}
+  else text(p.icon,px,py+rad*.08,rad*1.25);
+  const g=x.createRadialGradient(px-rad*.4,py-rad*.45,0,px,py,rad);
+  g.addColorStop(0,"rgba(255,255,255,.55)");g.addColorStop(.45,"rgba(255,255,255,0)");g.addColorStop(1,"rgba(0,0,0,.3)");
+  circle(px,py,rad,g);
+}
+function draw(now){
+  const bg=x.createRadialGradient(CX,CY,50,CX,CY,850);bg.addColorStop(0,"#46237a");bg.addColorStop(1,"#0b0620");
+  x.fillStyle=bg;x.fillRect(0,0,720,1280);
+  for(let i=0;i<70;i++){x.globalAlpha=.3+.3*Math.sin(now/700+i);circle(i*197%720,(i*311+now/60)%1280,i%3+1,"#fff")}
+  x.globalAlpha=1;
+  text("THREAD BATTLE",CX,90,72,"#ffd23f");text("Round "+round+". Cut threads to steal them",CX,170,32,"#d8ccff");
+  circle(CX,CY,R,"rgba(10,4,32,.55)");
+  x.save();x.strokeStyle="#8a7cff";x.lineWidth=12;x.shadowColor="#8a7cff";x.shadowBlur=35;
+  x.beginPath();x.arc(CX,CY,R+6,0,TAU);x.stroke();x.restore();
+  x.lineWidth=3;
+  for(const b of balls)if(b.alive){x.strokeStyle=players[b.i].color;x.beginPath();
+    for(const {a} of b.threads){x.moveTo(CX+Math.cos(a)*R,CY+Math.sin(a)*R);x.lineTo(b.x,b.y)}x.stroke()}
+  for(const b of balls)if(b.alive){avatar(b.i,b.x,b.y,r);
+    text(players[b.i].name,b.x,b.y+r+14,20);text(b.threads.length,b.x,b.y-r-13,22,players[b.i].color)}
+  for(const p of parts){x.globalAlpha=p.life;circle(p.x,p.y,5,p.color)}
+  x.globalAlpha=1;
+  text(feed,CX,930,38);
+  text("Top winners",CX,990,30,"#d8ccff");
+  [...wins].sort((a,b)=>b[1]-a[1]).slice(0,5).forEach(([n,w],k)=>{const py=1040+k*42;text(n,150,py,30,"#fff","left",340);text(w,570,py,30,"#ffd23f","right")});
+  text(status,CX,1260,20,"#b9a8ee","center",560);
+  if(time<0&&!winner)text(Math.ceil(-time),CX,CY,200,"#ffd23f");
+  if(winner){
+    if(Math.random()<.2)burst(80+Math.random()*560,250+Math.random()*400,COLORS[Math.random()*12|0],25);
+    x.fillStyle="rgba(12,6,35,.75)";x.beginPath();x.roundRect(60,300,600,550,40);x.fill();
+    avatar(winner.i,CX,500,140);text(players[winner.i].name+" wins!",CX,740,80,"#ffd23f","center",560);
+  }
+}
+let prev=performance.now();
+function loop(now){
+  const dt=Math.min((now-prev)/1000,.05);prev=now;
+  if(playing){for(let i=0;i<4;i++)step(dt/4);draw(now)}
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
